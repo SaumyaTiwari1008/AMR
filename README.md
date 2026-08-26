@@ -87,7 +87,7 @@ ROC-AUC: 0.693   (down from 0.993)
 A much more modest, but honest and defensible, result.
 
 ---
-
+![Leakage comparison and confusion matrix](leakage_and_confusion.png)
 ## Results (final, leakage-free model)
 
 | Metric | Access | Watch/Reserve |
