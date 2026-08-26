@@ -4,6 +4,8 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import classification_report, roc_auc_score
+import matplotlib.pyplot as plt
+from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay
 
 df_model = pd.read_csv('cleaned_hospital_data.csv')
 print("Loaded:", df_model.shape)
@@ -63,3 +65,38 @@ print("ROC-AUC:", round(roc_auc_score(y_test2, honest_probs), 3))
 
 importances_honest = pd.Series(rf_honest.feature_importances_, index=X_honest.columns).sort_values(ascending=False)
 print(importances_honest)
+
+
+
+# ============================================================
+# VISUAL 1: Before/After AUC comparison (the leakage story)
+# ============================================================
+fig, axes = plt.subplots(1, 2, figsize=(13, 5))
+
+models = ['All Features\n(Data Leakage)', 'Patient Factors Only\n(Honest Model)']
+auc_scores = [0.993, 0.693]
+colors = ['#C44E52', '#55A868']
+
+bars = axes[0].bar(models, auc_scores, color=colors)
+axes[0].set_ylim(0, 1.05)
+axes[0].set_ylabel('ROC-AUC')
+axes[0].set_title('Before vs. After Fixing Data Leakage')
+axes[0].axhline(y=0.5, color='gray', linestyle='--', label='Random guess (0.5)')
+axes[0].legend()
+
+# Add the actual number on top of each bar
+for bar, score in zip(bars, auc_scores):
+    axes[0].text(bar.get_x() + bar.get_width()/2, bar.get_height() + 0.02,
+                 f'{score:.3f}', ha='center', fontweight='bold')
+
+# ============================================================
+# VISUAL 2: Confusion matrix for the honest model
+# ============================================================
+cm = confusion_matrix(y_test2, honest_preds)
+disp = ConfusionMatrixDisplay(cm, display_labels=["Access", "Watch/Reserve"])
+disp.plot(ax=axes[1], cmap="Blues", colorbar=False)
+axes[1].set_title("Honest Model — Confusion Matrix")
+
+plt.tight_layout()
+plt.savefig('leakage_and_confusion.png', dpi=150)
+print("Saved leakage_and_confusion.png")
