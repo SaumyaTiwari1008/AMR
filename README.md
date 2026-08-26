@@ -1,103 +1,159 @@
-# Predicting Antibiotic Resistance-Risk Category (WHO AWaRe) from Hospital Prescription Data
+# Antibiotic Resistance-Risk Prediction from Hospital Prescription Data
 
-## Why this project
-Antimicrobial stewardship programs use the WHO **AWaRe** framework (Access,
-Watch, Reserve) to classify antibiotics by resistance risk, and hospitals are
-increasingly evaluated on their "Access %" as a quality indicator. This
-project explores whether basic, pre-prescription patient factors are
-associated with a hospital's use of higher-resistance-risk (Watch/Reserve)
-antibiotics, using real hospital prescription data.
+Predicting WHO **AWaRe** (Access / Watch / Reserve) antibiotic risk category from real hospital prescription records — and catching a data leakage bug along the way.
 
-## Data
-Source: [Hospital Antibiotics Usage dataset](https://www.kaggle.com/datasets/minsithu/hospital-antibiotics-usage)
-(Kaggle), 833 real antibiotic prescriptions from a hospital in Myanmar, with
-patient age, gender, diagnosis, drug name, dosage, route, frequency, and
-duration.
+---
 
-## Data cleaning (a significant part of this project)
-Real hospital data required substantial cleaning before analysis:
-- **2 stray header rows** had been pulled in as data rows (e.g. the literal
-  string "Age" appearing as a value in the Age column) and were removed
-- **Age, Duration, and Dosage** were stored as text and converted to numeric
-- **~20 drug name spelling variants** were consolidated (e.g. `ceftiaxone`,
-  `cefteiaxone` → `ceftriaxone`), reducing 57 raw drug-name strings to 34
-  real, distinct drugs
-- **Brand names** (`cifran`, `dazolic`, `septrin`, `pen v`) were mapped to
-  their generic ingredient names; one brand (`mirox`) could not be confidently
-  identified and was excluded rather than guessed
-- **2 non-antibiotic entries** (`pentoxifylline`, a circulation drug) were
-  removed as out of scope
-- **A unit-mixing error in Dosage** was identified and corrected: a subset of
-  values (150–960) were in milligrams rather than grams as labeled, inflating
-  the column's mean by ~6x; these were converted to grams for consistency
+## TL;DR
+
+- Built a classifier to flag whether a prescribed antibiotic falls into a higher resistance-risk (Watch/Reserve) category, using real hospital data
+- First model scored a suspicious **99.3% AUC** — investigated, found **data leakage**, rebuilt honestly
+- Final, leakage-free model: **69.3% AUC**, with patient **age** as the strongest predictor (non-linear: highest risk in children and the elderly)
+- Along the way: cleaned 833 messy real hospital records — fixed 20+ drug name misspellings, corrected a mg/g unit error, removed stray header rows
+
+---
+
+## Why this matters
+
+Antimicrobial resistance (AMR) is a leading global health threat, and the WHO's **AWaRe framework** classifies every antibiotic by resistance risk:
+
+| Category | Meaning |
+|---|---|
+| **Access** | First-line, lower resistance risk |
+| **Watch** | Higher resistance potential — needs monitoring |
+| **Reserve** | Last-resort — critical to protect |
+
+Hospitals are increasingly scored on their "Access %" as an antimicrobial stewardship quality indicator. This project asks: **can basic, pre-prescription patient information predict whether a patient is likely to be prescribed a higher-risk antibiotic?**
+
+---
+
+## Dataset
+
+[Hospital Antibiotics Usage](https://www.kaggle.com/datasets/minsithu/hospital-antibiotics-usage) (Kaggle) — 833 real antibiotic prescriptions from a hospital in Myanmar, including patient age, gender, diagnosis, drug name, dosage, route, frequency, and duration.
+
+---
+
+## The data was messy — here's what that actually looked like
+
+Real hospital data rarely arrives clean. This dataset required real cleaning work before it was usable:
+
+| Issue found | Fix applied |
+|---|---|
+| 2 stray header rows leaked in as data (e.g. literal string `"Age"` as an Age value) | Removed |
+| Age, Duration, Dosage stored as text | Converted to numeric |
+| 57 raw drug-name strings, many misspelled (`ceftiaxone`, `cefteiaxone`, `cefexime`...) | Consolidated to 34 real drugs |
+| Brand names mixed in (`cifran`, `dazolic`, `septrin`, `pen v`) | Mapped to generic names |
+| 1 unidentifiable brand (`mirox`) | Excluded rather than guessed |
+| 2 non-antibiotic entries (a circulation drug) | Removed as out of scope |
+| **Dosage column mixed mg and g** — some values (150–960) were really milligrams, inflating the column mean 6x | Detected via `.describe()` outliers, converted to consistent grams |
+
+See [`clean_data.py`](clean_data.py) for the full, reproducible cleaning pipeline.
+
+---
 
 ## Building the target variable
-Each of the 34 cleaned drug names was mapped to its WHO AWaRe category
-(Access / Watch / Reserve). Reserve had only 3 prescriptions — too few to
-model reliably — so it was merged with Watch into a single **"high-risk"**
-label. 14 prescriptions using drugs that could not be confidently classified
-were excluded. Final modeling dataset: **815 prescriptions**, target split
-344 Access (42%) / 471 Watch+Reserve (58%).
 
-## Method and a key finding: data leakage
-An initial Random Forest model using all available prescription fields
-(route, frequency, dosage, age, gender, duration) achieved a **99.3% ROC-AUC**
-— suspiciously high for a real-world clinical prediction task. Investigating
-feature importances showed **Frequency (TDS) and Dosage accounted for 72%**
-of the model's predictive power. This is **data leakage**: dosing frequency
-and dosage amount are near-fixed properties of a specific drug, and the
-target variable was itself derived from the drug name — so the model was
-effectively re-deriving the drug identity rather than learning a genuine
-predictive relationship from independent patient factors.
+Each of the 34 cleaned drug names was mapped to its WHO AWaRe category. Reserve had only 3 prescriptions — too few to model — so it was merged into a binary **Access vs. Watch/Reserve** target. 14 prescriptions with unclassifiable drugs were excluded.
 
-The model was rebuilt using only genuine **pre-prescription** patient
-factors — age, gender, and treatment duration — fields a clinician would
-have before deciding which drug to prescribe. This "honest" model achieved a
-more modest but credible **69.3% ROC-AUC**.
+**Final dataset: 815 prescriptions — 344 Access (42%) / 471 Watch+Reserve (58%)**
 
-## Key results (honest model)
-- **Age was the dominant predictor** (63.5% feature importance), followed by
-  treatment duration (27.4%) and gender (9.1%)
-- The age relationship was **non-linear (U-shaped)**: pediatric (0–18) and
-  elderly (61–90) patients had the highest rates of Watch/Reserve
-  prescriptions (~65–67%), compared to working-age adults 41–60 (~53%) —
-  consistent with more cautious/aggressive prescribing in clinically
-  vulnerable age groups
-- Recall was notably higher for Watch/Reserve (81%) than for Access (43%),
-  meaning the model is biased toward predicting higher-risk categories and
-  should not be read as equally reliable across both classes
+---
+
+## The interesting part: catching data leakage
+
+A first model using *all* prescription fields (route, frequency, dosage, age, gender, duration) scored:
+
+```
+ROC-AUC: 0.993
+```
+
+That's suspiciously close to perfect for a real clinical prediction task — worth distrusting rather than celebrating. Checking feature importances confirmed why:
+
+```
+Frequency_TDS        0.39   ← dominant
+Dosage_gram_fixed    0.34   ← dominant
+Duration (days)      0.08
+Age                  0.07
+```
+
+**Frequency and dosage together explained 72% of the model's decisions.** Both are near-fixed properties of a specific drug — and the target label was itself derived from the drug. The model wasn't learning clinical risk factors; it was reverse-engineering which drug had already been given.
+
+**Fix:** rebuilt using only genuine *pre-prescription* patient factors — the information a clinician actually has before choosing a drug.
+
+```
+ROC-AUC: 0.693   (down from 0.993)
+```
+
+A much more modest, but honest and defensible, result.
+
+---
+
+## Results (final, leakage-free model)
+
+| Metric | Access | Watch/Reserve |
+|---|---|---|
+| Precision | 0.62 | 0.66 |
+| Recall | 0.43 | 0.81 |
+| F1-score | 0.51 | 0.73 |
+
+**ROC-AUC: 0.693**
+
+**Feature importance:**
+
+| Feature | Importance |
+|---|---|
+| Age | 63.5% |
+| Duration (days) | 27.4% |
+| Gender | 9.1% |
+
+**Age showed a non-linear (U-shaped) relationship with risk:**
+
+| Age group | Watch/Reserve rate |
+|---|---|
+| 0–18 | 66.7% |
+| 19–40 | 59.9% |
+| 41–60 | 52.7% |
+| 61–90 | 60.4% |
+
+Children and elderly patients were both prescribed higher-risk antibiotics more often than working-age adults — plausible given these groups are clinically more vulnerable, so clinicians may prescribe more cautiously/aggressively.
+
+![EDA overview](eda_overview.png)
+
+---
 
 ## Limitations
-- Single-hospital dataset (Myanmar, 2019–2020 data entry dates); findings
-  are not generalizable to other settings without validation
-- Diagnosis/indication text was not used as a model feature in this version,
-  despite likely being clinically relevant, since the free-text field had
-  264 near-unique values requiring further NLP-based grouping (a natural
-  next step)
-- The "honest" model's ~69% AUC indicates real but limited predictive power;
-  it is not accurate enough for individual clinical decisions and would need
-  much more work (and clinical input) before any real-world use
-- One drug (`mirox`) and 14 prescriptions using rarely documented drugs
-  (e.g. rifaximin) were excluded from modeling due to classification
-  uncertainty, rather than guessed
 
-## Files
+- Single hospital, single country (Myanmar) — findings won't generalize without validation elsewhere
+- Diagnosis text (264 near-unique free-text values) wasn't used as a feature in this version — a natural next step would be NLP-based grouping into diagnosis categories
+- 69% AUC reflects real but limited predictive power — not accurate enough for individual clinical decisions
+- Recall is uneven across classes (81% for Watch/Reserve vs. 43% for Access) — the model is more reliable at flagging high-risk cases than confirming low-risk ones
+
+---
+
+## Project structure
+
 ```
-clean_data.py              - loads raw Kaggle CSV, cleans and classifies data,
-                              saves cleaned_hospital_data.csv
-eda.py                      - exploratory plots (drug frequency, AWaRe
-                              distribution, age patterns)
-train_model.py               - trains and compares the leaky vs. honest models
-cleaned_hospital_data.csv   - cleaned, modeling-ready dataset
-eda_overview.png            - exploratory visualizations
+├── clean_data.py              # loads raw data, cleans it, builds AWaRe labels
+├── eda.py                     # exploratory plots
+├── train_model.py             # trains + compares leaky vs. honest models
+├── cleaned_hospital_data.csv  # output of clean_data.py
+├── eda_overview.png           # output of eda.py
+└── README.md
 ```
 
-## How this maps to M&E skills
-- Real-world data cleaning and quality-issue detection (unit errors, spelling
-  inconsistencies, stray header rows) — the majority of actual M&E data work
-- Recognizing and correcting data leakage — a core methodological integrity
-  skill, directly relevant to program evaluation credibility
-- Applying a real WHO stewardship framework (AWaRe) to operational hospital
-  data
-- Transparent reporting of a weaker, honest result over an inflated,
-  misleading one — a core M&E ethics practice
+**To reproduce:**
+```bash
+py clean_data.py    # produces cleaned_hospital_data.csv
+py eda.py            # produces eda_overview.png
+py train_model.py    # trains and evaluates both models
+```
+
+---
+
+## Skills demonstrated
+
+- Real-world data cleaning: spelling normalization, unit-error detection, malformed-row removal
+- Applying a real WHO public health framework (AWaRe) to operational data
+- **Diagnosing and correcting data leakage** — recognizing a too-good-to-be-true result, root-causing it, and reporting the honest number instead
+- Classification modeling and evaluation (Logistic Regression, Random Forest; precision/recall/ROC-AUC)
+- Clear, honest technical communication of both the process and its limitations
